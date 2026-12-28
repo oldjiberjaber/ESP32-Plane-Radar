@@ -8,6 +8,7 @@
 #include "config.h"
 #include "hardware/display.h"
 #include "services/adsb_client.h"
+#include "services/mqtt_backlight.h"
 #include "services/radar_location.h"
 #include "services/time_service.h"
 #include "services/wifi_setup.h"
@@ -18,18 +19,25 @@
 namespace {
 
 bool g_radar_visible = false;
-bool g_last_night_state = false;
+uint8_t g_last_drawn_pct = 100;
+unsigned long g_last_soft_dim_draw_ms = 0;
 unsigned long g_wifi_down_since = 0;
 unsigned long g_last_reconnect_ms = 0;
 unsigned long g_last_adsb_fetch_ms = 0;
 unsigned long g_last_blink_ms = 0;
+
+void pollBackgroundServices() {
+  wifiLoop();
+  services::backlight::loop();
+}
 
 void showRadarIfConnected() {
   if (WiFi.status() != WL_CONNECTED) {
     g_radar_visible = false;
     return;
   }
-  g_last_night_state = ui::radar::effectiveNightMode();
+  g_last_drawn_pct = displayGetActiveBrightness();
+  g_last_soft_dim_draw_ms = millis();
   ui::radarDisplayDraw();
   g_radar_visible = true;
 }
@@ -77,13 +85,14 @@ void setup() {
 
   bootButtonInit();
   displayInit();
+  services::backlight::init();
   ui::radarDisplayInit();
   if (wifiShowsSetupScreenOnBoot()) {
     statusScreenPortal();
   }
   services::location::init();
   ui::radar::rangeInit();
-  services::adsb::setPollFn(wifiLoop);
+  services::adsb::setPollFn(pollBackgroundServices);
 
   if (wifiSetupConnect()) {
     services::time::init();
@@ -92,6 +101,7 @@ void setup() {
     while (millis() < until) {
       handleBootButton();
       wifiLoop();
+      services::backlight::loop();
       delay(20);
     }
     showRadarIfConnected();
@@ -101,6 +111,7 @@ void setup() {
 void loop() {
   handleBootButton();
   wifiLoop();
+  services::backlight::loop();
 
   if (WiFi.status() != WL_CONNECTED) {
     if (g_radar_visible) {
@@ -128,12 +139,14 @@ void loop() {
     if (!g_radar_visible) {
       showRadarIfConnected();
     } else {
-      const bool cur_night = ui::radar::effectiveNightMode();
-      if (cur_night != g_last_night_state) {
-        g_last_night_state = cur_night;
-        Serial.printf("Day/Night transition -> %s mode\n",
-                      cur_night ? "Night" : "Day");
-        ui::radarDisplayDraw();
+      if (displayGetModel() == config::DisplayModel::GC9A01_240x240) {
+        const uint8_t cur_pct = displayGetActiveBrightness();
+        if (cur_pct != g_last_drawn_pct &&
+            (cur_pct == 0 || now - g_last_soft_dim_draw_ms >= 120)) {
+          g_last_drawn_pct = cur_pct;
+          g_last_soft_dim_draw_ms = now;
+          ui::radarDisplayDraw();
+        }
       }
 
       if (services::adsb::hasEmergencyAircraft() &&

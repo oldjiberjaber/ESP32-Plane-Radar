@@ -55,7 +55,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: "Plane Radar ${{ env.version }} — Display Selection & Live Brightness Controls"
+          name: "Plane Radar ${{ env.version }} — Zigbee2MQTT Auto Backlight, Presence Control & Perceptual Dimming"
           body_path: RELEASE_NOTES.md
           files: dist/*
           generate_release_notes: false

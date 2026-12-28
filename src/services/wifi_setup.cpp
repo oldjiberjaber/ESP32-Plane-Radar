@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "hardware/display.h"
+#include "services/mqtt_backlight.h"
 #include "services/radar_location.h"
 #include "ui/radar_range.h"
 #include "ui/status_screens.h"
@@ -84,29 +85,66 @@ constexpr char kCustomHead[] =
     ".rbtn-gps{background:#4a5568!important;}"
     "#map-view{height:240px;width:100%;border-radius:6px;margin:8px 0 4px 0;border:1px solid rgba(128,128,128,0.4);display:none;}"
     "#gps-status{font-size:12px;margin-top:4px;min-height:14px;}"
-    ".r-slider{width:100%!important;margin:4px 0 10px 0!important;}"
+    ".r-slider{width:100%!important;margin:4px 0 8px 0!important;}"
+    ".bl-badge{display:inline-block;padding:3px 8px;border-radius:10px;color:#fff;font-size:12px;font-weight:bold;margin:4px 0 8px 0;background:#107c41;}"
+    ".bl-row{display:flex;justify-content:space-between;font-size:12px;margin:2px 0;gap:8px;}"
+    ".bl-row span:last-child{font-weight:bold;text-align:right;word-break:break-all;}"
     ".radar-footer{text-align:center;margin:20px auto 10px auto;font-size:12px;color:rgba(128,128,128,0.8);border-top:1px solid rgba(128,128,128,0.25);padding-top:10px;max-width:380px;line-height:1.5;}"
     ".radar-footer a{color:#0078d4!important;text-decoration:none!important;font-weight:bold!important;}"
     "</style>"
     "<script>"
-    "var _bBusy=false,_bPending=null;"
-    "function _sendB(v){"
-    "if(_bBusy){_bPending=v;return;}"
-    "_bBusy=true;"
-    "fetch('/api/brightness?val='+v)"
-    ".catch(function(){})"
-    ".finally(function(){"
-    "_bBusy=false;"
-    "if(_bPending!==null){var next=_bPending;_bPending=null;_sendB(next);}"
-    "});"
-    "}"
-    "function setB(k,v){"
-    "var l=document.getElementById(k+'_val'),h=document.getElementById(k+'_bright');"
-    "if(l)l.innerText=v+'%';"
-    "if(h)h.value=v;"
-    "_sendB(v);"
-    "}"
+    "var _blDrag=false,_blBusy=false,_blPend=null,_blTm=null,_blAuto=true;"
+    "function _blTxt(i,t){var e=document.getElementById(i);if(e)e.innerText=t;}"
+    "function blSyncH(a,mn,mx,br){"
+    "var e=document.getElementById('auto_brightness');if(e)e.value=a?1:0;"
+    "e=document.getElementById('_auto_sel');if(e)e.value=a?'1':'0';"
+    "e=document.getElementById('auto_min_pct');if(e)e.value=mn;"
+    "e=document.getElementById('auto_max_pct');if(e)e.value=mx;"
+    "e=document.getElementById('brightness');if(e)e.value=br;}"
+    "function blModeUI(a){_blAuto=!!a;"
+    "var ab=document.getElementById('bl-auto-box'),mb=document.getElementById('bl-man-box'),tg=document.getElementById('bl-toggle');"
+    "if(ab)ab.style.display=_blAuto?'block':'none';"
+    "if(mb)mb.style.display=_blAuto?'none':'block';"
+    "if(tg){tg.innerText=_blAuto?'Switch to Manual':'Switch to Auto';tg.style.background=_blAuto?'#4a5568':'#107c41';}}"
+    "function blApply(d){if(!d)return;"
+    "var st=document.getElementById('bl-status');if(st){st.innerText=d.status||'';"
+    "st.style.background=(d.status&&d.status.indexOf('OFF')===0)?'#b45309':((d.status&&d.status.indexOf('Offline')>=0)?'#dc2626':(d.auto_brightness?'#107c41':'#0078d4'));}"
+    "_blTxt('bl-mqtt',d.mqtt_connected?'Connected':'Disconnected');"
+    "_blTxt('bl-topic',d.motion_topic||'(none)');"
+    "_blTxt('bl-pres',d.presence?'Detected':'Clear');"
+    "_blTxt('bl-onl',d.sensor_online?'Online':'Offline');"
+    "_blTxt('bl-lux',d.lux_received?(Number(d.lux).toFixed(1)+' lx · '+d.lux_age_sec+'s ago'):'Waiting for lux');"
+    "_blTxt('bl-bri',d.brightness_pct+'% · PWM '+d.brightness_pwm+'/255');"
+    "blModeUI(d.auto_brightness);"
+    "if(!_blDrag){"
+    "var mn=document.getElementById('bl-min'),mx=document.getElementById('bl-max'),br=document.getElementById('bl-man');"
+    "if(mn)mn.value=d.auto_min_pct;_blTxt('bl-min-v',d.auto_min_pct+'%');"
+    "if(mx)mx.value=d.auto_max_pct;_blTxt('bl-max-v',d.auto_max_pct+'%');"
+    "if(br)br.value=d.manual_brightness;_blTxt('bl-man-v',d.manual_brightness+'/255');"
+    "blSyncH(d.auto_brightness,d.auto_min_pct,d.auto_max_pct,d.manual_brightness);}}"
+    "function _blFlush(b){if(_blBusy){_blPend=b;return;}_blBusy=true;"
+    "fetch('/set-brightness',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b})"
+    ".then(function(r){return r.json();}).then(blApply).catch(function(){})"
+    ".finally(function(){_blBusy=false;if(_blPend!==null){var n=_blPend;_blPend=null;_blFlush(n);}});}"
+    "function blSend(b,imm){if(_blTm){clearTimeout(_blTm);_blTm=null;}if(imm){_blFlush(b);}else{_blTm=setTimeout(function(){_blTm=null;_blFlush(b);},60);}}"
+    "function blSlide(w,sv){_blDrag=!sv;"
+    "var mnE=document.getElementById('bl-min'),mxE=document.getElementById('bl-max'),brE=document.getElementById('bl-man');"
+    "var mn=mnE?parseInt(mnE.value,10):10,mx=mxE?parseInt(mxE.value,10):100,br=brE?parseInt(brE.value,10):255;"
+    "if(w==='min'&&mn>mx){mx=mn;if(mxE)mxE.value=mx;}"
+    "if(w==='max'&&mx<mn){mn=mx;if(mnE)mnE.value=mn;}"
+    "_blTxt('bl-min-v',mn+'%');_blTxt('bl-max-v',mx+'%');_blTxt('bl-man-v',br+'/255');"
+    "blSyncH(_blAuto,mn,mx,br);"
+    "if(w==='man'){blSend('brightness='+br+'&save='+(sv?1:0),sv);}"
+    "else{blSend('auto_min_pct='+mn+'&auto_max_pct='+mx+'&save='+(sv?1:0),sv);}}"
+    "function blSetMode(v){var a=(v==='1'||v===1||v===true);blModeUI(a);"
+    "var e=document.getElementById('auto_brightness');if(e)e.value=a?1:0;"
+    "e=document.getElementById('_auto_sel');if(e)e.value=a?'1':'0';"
+    "blSend('auto_brightness='+(a?1:0)+'&save=1',true);}"
+    "function blToggle(){blSetMode(!_blAuto);}"
+    "function blPoll(){if(_blDrag||!document.getElementById('bl-card'))return;"
+    "fetch('/status',{cache:'no-store'}).then(function(r){return r.json();}).then(blApply).catch(function(){});}"
     "document.addEventListener('DOMContentLoaded',function(){"
+    "if(document.getElementById('bl-card')){blPoll();setInterval(blPoll,2000);}"
     "if(document.getElementById('radar-repo-footer'))return;"
     "var f=document.createElement('div');f.id='radar-repo-footer';f.className='radar-footer';"
     "f.innerHTML='<div>Plane Radar <strong>" PLANE_RADAR_VERSION "</strong></div><div style=\"margin-top:4px;\"><a href=\"https://github.com/oldjiberjaber/ESP32-Plane-Radar\" target=\"_blank\" rel=\"noopener\">&#x1F517; GitHub: oldjiberjaber/ESP32-Plane-Radar</a></div>';"
@@ -114,6 +152,29 @@ constexpr char kCustomHead[] =
     "if(c&&c.parentNode&&c!==document.body){c.appendChild(f);}else{document.body.appendChild(f);}"
     "});"
     "</script>";
+
+constexpr char kBacklightHomeCardHtml[] =
+    "<div id='bl-card' class='radar-card' style='text-align:left;'>"
+    "<div style='text-align:center;font-size:15px;font-weight:bold;'>&#x1F4A1; Backlight &amp; Motion Sensor</div>"
+    "<div style='text-align:center;'><span id='bl-status' class='bl-badge'>Loading...</span></div>"
+    "<div class='bl-row'><span>MQTT Broker</span><span id='bl-mqtt'>-</span></div>"
+    "<div class='bl-row'><span>Topic</span><span id='bl-topic'>-</span></div>"
+    "<div class='bl-row'><span>Presence</span><span id='bl-pres'>-</span></div>"
+    "<div class='bl-row'><span>Sensor</span><span id='bl-onl'>-</span></div>"
+    "<div class='bl-row'><span>Illuminance</span><span id='bl-lux'>-</span></div>"
+    "<div class='bl-row'><span>Brightness</span><span id='bl-bri'>-</span></div>"
+    "<button type='button' id='bl-toggle' class='rbtn' style='background:#4a5568;margin-top:8px;' onclick='blToggle()'>Switch to Manual</button>"
+    "<div id='bl-auto-box'>"
+    "<div class='bl-row'><span>Auto Dark Floor (Min %)</span><span id='bl-min-v'>10%</span></div>"
+    "<input type='range' id='bl-min' class='r-slider' min='5' max='80' value='10' oninput=\"blSlide('min',false)\" onchange=\"blSlide('min',true)\">"
+    "<div class='bl-row'><span>Auto Daylight Ceiling (Max %)</span><span id='bl-max-v'>100%</span></div>"
+    "<input type='range' id='bl-max' class='r-slider' min='20' max='100' value='100' oninput=\"blSlide('max',false)\" onchange=\"blSlide('max',true)\">"
+    "</div>"
+    "<div id='bl-man-box' style='display:none;'>"
+    "<div class='bl-row'><span>Manual Brightness (0-255)</span><span id='bl-man-v'>255/255</span></div>"
+    "<input type='range' id='bl-man' class='r-slider' min='0' max='255' value='255' oninput=\"blSlide('man',false)\" onchange=\"blSlide('man',true)\">"
+    "</div>"
+    "</div>";
 
 constexpr char kGpsToolsHtml[] =
     "<div class='radar-card'>"
@@ -174,14 +235,6 @@ char s_miles_checkbox_attrs[32] = "type=\"checkbox\"";
 WiFiManagerParameter s_param_miles("use_miles", "Display distances in miles", "T", 2,
                                    s_miles_checkbox_attrs, WFM_LABEL_AFTER);
 
-char s_auto_night_mode_attrs[32] = "type=\"checkbox\"";
-WiFiManagerParameter s_param_auto_night_mode("auto_night_mode", "Auto Day/Night (Sunset to Sunrise)", "T", 2,
-                                             s_auto_night_mode_attrs, WFM_LABEL_AFTER);
-
-char s_night_mode_attrs[32] = "type=\"checkbox\"";
-WiFiManagerParameter s_param_night_mode("night_mode", "Manual Night Mode (Dim palette)", "T", 2,
-                                        s_night_mode_attrs, WFM_LABEL_AFTER);
-
 char s_runways_large_attrs[32] = "type=\"checkbox\"";
 WiFiManagerParameter s_param_rwys_large("show_rwys_l", "Show Major / International Airports", "T", 2,
                                         s_runways_large_attrs, WFM_LABEL_AFTER);
@@ -198,11 +251,27 @@ char s_runways_small_attrs[32] = "type=\"checkbox\"";
 WiFiManagerParameter s_param_rwys_small("show_rwys_s", "Show Small / GA Airfields & Strips", "T", 2,
                                         s_runways_small_attrs, WFM_LABEL_AFTER);
 
-char s_display_card_html[2048] = "";
+char s_display_card_html[768] = "";
 WiFiManagerParameter s_param_display_card(s_display_card_html);
 WiFiManagerParameter s_param_display_model("disp_model", "", "0", 4, "type=\"hidden\"", WFM_NO_LABEL);
-WiFiManagerParameter s_param_day_bright("day_bright", "", "100", 4, "type=\"hidden\"", WFM_NO_LABEL);
-WiFiManagerParameter s_param_night_bright("night_bright", "", "25", 4, "type=\"hidden\"", WFM_NO_LABEL);
+
+char s_mqtt_card_html[640] = "";
+WiFiManagerParameter s_param_mqtt_card(s_mqtt_card_html);
+WiFiManagerParameter s_param_mqtt_broker("mqtt_broker", "MQTT Broker",
+                                         config::kDefaultMqttBroker, 64);
+WiFiManagerParameter s_param_mqtt_port("mqtt_port", "MQTT Port", "1883", 6,
+                                       " inputmode=\"numeric\" placeholder=\"1883\"");
+WiFiManagerParameter s_param_motion_topic("motion_topic", "Motion Sensor MQTT Topic",
+                                          config::kDefaultMotionTopic, 96);
+WiFiManagerParameter s_param_backlight_card(kBacklightHomeCardHtml);
+WiFiManagerParameter s_param_auto_bl("auto_brightness", "", "1", 4,
+                                     "type=\"hidden\"", WFM_NO_LABEL);
+WiFiManagerParameter s_param_auto_min("auto_min_pct", "", "10", 4,
+                                      "type=\"hidden\"", WFM_NO_LABEL);
+WiFiManagerParameter s_param_auto_max("auto_max_pct", "", "100", 4,
+                                      "type=\"hidden\"", WFM_NO_LABEL);
+WiFiManagerParameter s_param_manual_br("brightness", "", "255", 4,
+                                       "type=\"hidden\"", WFM_NO_LABEL);
 
 constexpr char kFooterHtml[] =
     "<div id='radar-repo-footer' class='radar-footer'>"
@@ -222,14 +291,6 @@ void refreshPortalParamDefaults() {
            ui::radar::useMiles() ? " checked" : "");
   s_param_miles.setValue("T", 2);
 
-  snprintf(s_auto_night_mode_attrs, sizeof(s_auto_night_mode_attrs), "type=\"checkbox\"%s",
-           ui::radar::autoNightMode() ? " checked" : "");
-  s_param_auto_night_mode.setValue("T", 2);
-
-  snprintf(s_night_mode_attrs, sizeof(s_night_mode_attrs), "type=\"checkbox\"%s",
-           ui::radar::nightMode() ? " checked" : "");
-  s_param_night_mode.setValue("T", 2);
-
   snprintf(s_runways_large_attrs, sizeof(s_runways_large_attrs),
            "type=\"checkbox\"%s", ui::radar::showRunwaysLarge() ? " checked" : "");
   s_param_rwys_large.setValue("T", 2);
@@ -247,9 +308,6 @@ void refreshPortalParamDefaults() {
   s_param_rwys_small.setValue("T", 2);
 
   const config::DisplayModel current_model = displayGetModel();
-  const uint8_t day_br = displayGetDayBrightness();
-  const uint8_t night_br = displayGetNightBrightness();
-
   snprintf(s_display_card_html, sizeof(s_display_card_html),
            "<div class='radar-card' style='text-align:left;'>"
            "<div style='font-size:15px;font-weight:bold;margin-bottom:8px;text-align:center;'>&#x1F4FA; Display Hardware</div>"
@@ -261,34 +319,41 @@ void refreshPortalParamDefaults() {
            "<input type='radio' name='_disp_radio' value='1' onchange=\"document.getElementById('disp_model').value='1'\"%s> "
            "<strong>GC9B71 / GC9B72 (2.1&quot; 360&times;360 Round)</strong>"
            "</label>"
-           "<hr style='border:none;border-top:1px solid rgba(128,128,128,0.25);margin:10px 0;'>"
-           "<div style='font-size:15px;font-weight:bold;margin-bottom:10px;text-align:center;'>&#x1F4A1; Display Brightness</div>"
-           "<div style='display:flex;justify-content:space-between;font-size:13px;'>"
-           "<span>&#x2600;&#xFE0F; <strong>Day Brightness</strong></span>"
-           "<span id='day_val' style='font-weight:bold;color:#0078d4;'>%u%%</span>"
-           "</div>"
-           "<input type='range' class='r-slider' min='5' max='100' value='%u' oninput=\"setB('day',this.value)\">"
-           "<div style='display:flex;justify-content:space-between;font-size:13px;'>"
-           "<span>&#x1F319; <strong>Night Brightness</strong></span>"
-           "<span id='night_val' style='font-weight:bold;color:#0078d4;'>%u%%</span>"
-           "</div>"
-           "<input type='range' class='r-slider' min='5' max='100' value='%u' oninput=\"setB('night',this.value)\">"
-           "<div style='font-size:11px;color:rgba(128,128,128,0.9);margin-top:6px;line-height:1.3;'>"
-           "* Physical PWM dimming on GPIO 5 controls the 2.1&quot; display backlight. The 1.28&quot; display uses automatic software color palette dimming."
-           "</div>"
            "</div>",
            (current_model == config::DisplayModel::GC9A01_240x240) ? " checked" : "",
-           (current_model == config::DisplayModel::GC9B71_360x360) ? " checked" : "",
-           day_br, day_br, night_br, night_br);
-
-  char day_buf[5];
-  char night_buf[5];
-  snprintf(day_buf, sizeof(day_buf), "%u", day_br);
-  snprintf(night_buf, sizeof(night_buf), "%u", night_br);
+           (current_model == config::DisplayModel::GC9B71_360x360) ? " checked" : "");
   s_param_display_model.setValue(
       (current_model == config::DisplayModel::GC9B71_360x360) ? "1" : "0", 4);
-  s_param_day_bright.setValue(day_buf, 4);
-  s_param_night_bright.setValue(night_buf, 4);
+
+  const auto bl = services::backlight::getStatusSnapshot();
+  snprintf(s_mqtt_card_html, sizeof(s_mqtt_card_html),
+           "<div class='radar-card' style='text-align:left;'>"
+           "<div style='font-size:15px;font-weight:bold;margin-bottom:6px;text-align:center;'>&#x1F4E1; MQTT &amp; Motion Sensor Backlight</div>"
+           "<label for='_auto_sel' style='display:block;font-size:13px;font-weight:bold;margin-bottom:4px;'>Motion Sensor Backlight Control</label>"
+           "<select id='_auto_sel' style='width:100%%;padding:6px;border-radius:4px;' onchange='blSetMode(this.value)'>"
+           "<option value='1'%s>Enabled (Zigbee2MQTT Auto)</option>"
+           "<option value='0'%s>Disabled (Manual Fallback)</option>"
+           "</select>"
+           "</div>",
+           bl.auto_brightness ? " selected" : "",
+           bl.auto_brightness ? "" : " selected");
+
+  char port_buf[8];
+  char min_buf[5];
+  char max_buf[5];
+  char man_buf[5];
+  snprintf(port_buf, sizeof(port_buf), "%u", static_cast<unsigned>(bl.mqtt_port));
+  snprintf(min_buf, sizeof(min_buf), "%u", static_cast<unsigned>(bl.auto_min_pct));
+  snprintf(max_buf, sizeof(max_buf), "%u", static_cast<unsigned>(bl.auto_max_pct));
+  snprintf(man_buf, sizeof(man_buf), "%u", static_cast<unsigned>(bl.manual_brightness));
+
+  s_param_mqtt_broker.setValue(bl.mqtt_broker, 64);
+  s_param_mqtt_port.setValue(port_buf, 6);
+  s_param_motion_topic.setValue(bl.motion_topic, 96);
+  s_param_auto_bl.setValue(bl.auto_brightness ? "1" : "0", 4);
+  s_param_auto_min.setValue(min_buf, 4);
+  s_param_auto_max.setValue(max_buf, 4);
+  s_param_manual_br.setValue(man_buf, 4);
 }
 
 void onPortalParamsSaved() {
@@ -297,16 +362,21 @@ void onPortalParamsSaved() {
     Serial.println("Invalid lat/lon in portal — keeping previous location");
   }
   ui::radar::saveMilesFromPortal(s_param_miles.getValue());
-  ui::radar::saveAutoNightModeFromPortal(s_param_auto_night_mode.getValue());
-  ui::radar::saveNightModeFromPortal(s_param_night_mode.getValue());
   ui::radar::saveRunwaysLargeFromPortal(s_param_rwys_large.getValue());
   ui::radar::saveRunwaysMediumFromPortal(s_param_rwys_medium.getValue());
   ui::radar::saveRunwaysMilitaryFromPortal(s_param_rwys_mil.getValue());
   ui::radar::saveRunwaysSmallFromPortal(s_param_rwys_small.getValue());
   displaySetModelFromPortal(s_param_display_model.getValue());
-  displaySaveBrightnessFromPortal(s_param_day_bright.getValue(),
-                                  s_param_night_bright.getValue());
-  displayApplyBrightness(ui::radar::effectiveNightMode());
+  const bool auto_bl = (atoi(s_param_auto_bl.getValue()) != 0);
+  services::backlight::savePortalSettings(
+      s_param_mqtt_broker.getValue(),
+      s_param_mqtt_port.getValue(),
+      auto_bl,
+      s_param_motion_topic.getValue(),
+      atoi(s_param_auto_min.getValue()),
+      atoi(s_param_auto_max.getValue()),
+      atoi(s_param_manual_br.getValue()));
+  refreshPortalParamDefaults();
 }
 
 void attachPortalParams(WiFiManager& wm) {
@@ -315,16 +385,21 @@ void attachPortalParams(WiFiManager& wm) {
   wm.addParameter(&s_param_lat);
   wm.addParameter(&s_param_lon);
   wm.addParameter(&s_param_miles);
-  wm.addParameter(&s_param_auto_night_mode);
-  wm.addParameter(&s_param_night_mode);
   wm.addParameter(&s_param_rwys_large);
   wm.addParameter(&s_param_rwys_medium);
   wm.addParameter(&s_param_rwys_mil);
   wm.addParameter(&s_param_rwys_small);
   wm.addParameter(&s_param_display_card);
   wm.addParameter(&s_param_display_model);
-  wm.addParameter(&s_param_day_bright);
-  wm.addParameter(&s_param_night_bright);
+  wm.addParameter(&s_param_mqtt_card);
+  wm.addParameter(&s_param_mqtt_broker);
+  wm.addParameter(&s_param_mqtt_port);
+  wm.addParameter(&s_param_motion_topic);
+  wm.addParameter(&s_param_backlight_card);
+  wm.addParameter(&s_param_auto_bl);
+  wm.addParameter(&s_param_auto_min);
+  wm.addParameter(&s_param_auto_max);
+  wm.addParameter(&s_param_manual_br);
   wm.addParameter(&s_param_footer);
   wm.setSaveParamsCallback(onPortalParamsSaved);
 }
@@ -407,6 +482,7 @@ void resetWifiCredentials() {
 }
 
 void onConfigPortalApStarted(WiFiManager*) {
+  services::backlight::setForceVisible(true);
   WiFi.setTxPower(WIFI_POWER_8_5dBm);
   WiFi.softAPsetHostname(config::kPortalHostname);
   statusScreenPortal();
@@ -441,12 +517,65 @@ void setupCustomWebRoutes() {
       }
     });
 
+    s_wm.server->on("/status", HTTP_GET, []() {
+      s_wm.server->sendHeader("Connection", "close");
+      s_wm.server->sendHeader("Cache-Control", "no-store");
+      char json[512];
+      services::backlight::writeStatusJson(json, sizeof(json));
+      s_wm.server->send(200, "application/json", json);
+    });
+
+    s_wm.server->on("/set-brightness", HTTP_POST, []() {
+      s_wm.server->sendHeader("Connection", "close");
+      s_wm.server->sendHeader("Cache-Control", "no-store");
+      int auto_v = 0;
+      int min_v = 0;
+      int max_v = 0;
+      int man_v = 0;
+      const int* p_auto = nullptr;
+      const int* p_min = nullptr;
+      const int* p_max = nullptr;
+      const int* p_man = nullptr;
+      if (s_wm.server->hasArg("auto_brightness")) {
+        const String av = s_wm.server->arg("auto_brightness");
+        auto_v = (av == "1" || av.equalsIgnoreCase("true")) ? 1 : 0;
+        p_auto = &auto_v;
+      }
+      if (s_wm.server->hasArg("auto_min_pct")) {
+        min_v = s_wm.server->arg("auto_min_pct").toInt();
+        p_min = &min_v;
+      }
+      if (s_wm.server->hasArg("auto_max_pct")) {
+        max_v = s_wm.server->arg("auto_max_pct").toInt();
+        p_max = &max_v;
+      }
+      if (s_wm.server->hasArg("brightness")) {
+        man_v = s_wm.server->arg("brightness").toInt();
+        p_man = &man_v;
+      }
+      bool save_nvs = false;
+      if (s_wm.server->hasArg("save")) {
+        const String sv = s_wm.server->arg("save");
+        save_nvs = (sv == "1" || sv.equalsIgnoreCase("true"));
+      }
+      services::backlight::applyBrightnessUpdate(p_auto, p_min, p_max, p_man,
+                                                 save_nvs);
+      refreshPortalParamDefaults();
+      char json[512];
+      services::backlight::writeStatusJson(json, sizeof(json));
+      s_wm.server->send(200, "application/json", json);
+    });
+
     s_wm.server->on("/api/brightness", HTTP_GET, []() {
       s_wm.server->sendHeader("Connection", "close");
       if (s_wm.server->hasArg("val")) {
         const int val = s_wm.server->arg("val").toInt();
-        if (val >= 5 && val <= 100) {
-          displayApplyBrightnessPercent(static_cast<uint8_t>(val));
+        if (val >= 0 && val <= 100) {
+          const int auto_off = 0;
+          const int pwm = static_cast<int>((val * 255 + 50) / 100);
+          services::backlight::applyBrightnessUpdate(&auto_off, nullptr, nullptr,
+                                                     &pwm, false);
+          refreshPortalParamDefaults();
           s_wm.server->send(200, "application/json", "{\"success\":true}");
           return;
         }
@@ -469,8 +598,9 @@ void ensureWifiManager() {
   snprintf(title_buf, sizeof(title_buf), "Plane Radar %s", config::kFirmwareVersion);
   s_wm.setTitle(title_buf);
 
-  std::vector<const char*> menu = {"wifi", "param", "info", "update", "restart", "exit"};
+  std::vector<const char*> menu = {"custom", "wifi", "param", "info", "update", "restart", "exit"};
   s_wm.setMenu(menu);
+  s_wm.setCustomMenuHTML(kBacklightHomeCardHtml);
   s_wm.setCustomHeadElement(kCustomHead);
 
   s_wm.setAPCallback(onConfigPortalApStarted);
@@ -603,6 +733,7 @@ bool connectSavedNetwork(bool show_ui) {
 
 bool openConfigPortal() {
   stopLanWebPortal();
+  services::backlight::setForceVisible(true);
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   delay(50);
@@ -610,14 +741,17 @@ bool openConfigPortal() {
   refreshPortalParamDefaults();
   s_wm.setConfigPortalBlocking(false);
   s_wm.startConfigPortal(config::kPortalApName);
+  bool connected = false;
   while (s_wm.getConfigPortalActive()) {
     bootButtonPollLongPress();
     if (s_wm.process()) {
-      return true;
+      connected = true;
+      break;
     }
     delay(10);
   }
-  return wifiLinkUp();
+  services::backlight::setForceVisible(false);
+  return connected ? true : wifiLinkUp();
 }
 
 }  // namespace
@@ -676,6 +810,7 @@ void bootButtonPollLongPress() {
 }
 
 void wifiResetCredentialsAndReboot() {
+  services::backlight::setForceVisible(true);
   resetWifiCredentials();
   statusScreenWifiReset();
   delay(800);
@@ -698,6 +833,7 @@ void setupOtaProgressHooks() {
   Update.onProgress([](size_t progress, size_t size) {
     static bool s_update_started = false;
     if (!s_update_started) {
+      services::backlight::setForceVisible(true);
       statusScreenUpdateBegin("Firmware Update");
       s_update_started = true;
     }
@@ -708,10 +844,12 @@ void setupOtaProgressHooks() {
   });
 
   s_wm.setPreOtaUpdateCallback([]() {
+    services::backlight::setForceVisible(true);
     statusScreenUpdateBegin("Web OTA Update");
   });
 
   ArduinoOTA.onStart([]() {
+    services::backlight::setForceVisible(true);
     statusScreenUpdateBegin("OTA Update");
   });
   ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
@@ -724,6 +862,7 @@ void setupOtaProgressHooks() {
     statusScreenUpdateEnd();
   });
   ArduinoOTA.onError([](ota_error_t error) {
+    services::backlight::setForceVisible(false);
     const char* err_str = "Update Error";
     if (error == OTA_AUTH_ERROR) err_str = "Auth Failed";
     else if (error == OTA_BEGIN_ERROR) err_str = "Begin Failed";

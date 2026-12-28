@@ -196,20 +196,16 @@ void initTagLabelMetrics() {
 }
 
 void initPalette() {
-  const bool night = radar::effectiveNightMode();
-  static bool s_last_night = false;
-  static bool s_first_run = true;
-  if (s_first_run || night != s_last_night) {
-    s_first_run = false;
-    s_last_night = night;
-    displayApplyBrightness(night);
-  }
-
   const uint8_t active_pct = displayGetActiveBrightness();
+  const bool soft_dim =
+      (displayGetModel() == config::DisplayModel::GC9A01_240x240);
 
-  auto scaleChan = [active_pct](uint8_t val) -> uint8_t {
-    if (active_pct >= 100) {
+  auto scaleChan = [active_pct, soft_dim](uint8_t val) -> uint8_t {
+    if (!soft_dim || active_pct >= 100) {
       return val;
+    }
+    if (active_pct == 0) {
+      return 0;
     }
     return static_cast<uint8_t>((static_cast<uint32_t>(val) * active_pct + 50) / 100);
   };

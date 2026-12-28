@@ -1,41 +1,38 @@
-# Plane Radar v2.2.1
+# Plane Radar v2.3.0
 
-### 🌟 What's New in v2.2.1
+### What's New in v2.3.0
 
-- 🖥️ **Band Double-Buffered Rendering (Zero-Blink, Zero Heap Bloat)**:
-  - Replaced full-frame sprite allocation with a static **43.2 KB Band Sprite** double-buffering architecture on 360×360 displays (and 57.6 KB on 240×240).
-  - Renders slices directly off-screen and blits to display in 20 ms without wiping the panel to black (`fillScreen`).
-  - Leaves **>145 KB of free heap** permanently available for TLS encryption handshakes and ESP32 hardware SHA acceleration (`esp-sha`), completely eliminating `HTTP -1` / SSL memory errors.
+- **Zigbee2MQTT Automatic Backlight & Presence Control**:
+  - Connects to your MQTT broker (default `192.168.0.6:1883`) via a dedicated `8192`-byte FreeRTOS task using `PubSubClient` (keeping the firmware compact inside the `1.9 MB` OTA partition).
+  - Subscribes to `<motion_topic>` (default `zigbee2mqtt/StudyMotion`) and `<motion_topic>/availability`, stripping any trailing `/` and clearing cached sensor state cleanly when toggled or changed.
+  - Handles partial motion payloads (retaining last known `illuminance` / `presence`), marks the sensor online on any valid motion message, and accepts both JSON (`{"state": ...}`) and trimmed plain-text availability payloads (`online`/`offline`/`1`/`0`, case-insensitive).
+  - Falls back to ON (`Sensor Offline (Fallback ON)`) whenever the motion sensor reports offline.
 
-- 📐 **Exact Geometric Runway Clipping & Artifact Removal**:
-  - Replaced integer-based line-circle intersection arithmetic with exact floating-point quadratic clipping (`clipSegmentToDisc`), fixing 32-bit integer overflow on runways $>20\text{ km}$ away.
-  - Runways and airport labels are now strictly filtered to the visible radar radius (`outer_km * 1.15`), eliminating phantom runway snippets and perimeter edge clutter.
+- **Perceptual Indoor Lux Curve, Gamma 2.2 PWM & Smooth Ramping**:
+  - Maps indoor illuminance (`5–1000 lx`) through a perceptual `0.42` power curve clamped to `[auto_min_pct, auto_max_pct]` (pre-lux default `50%`), then converts to hardware PWM with Gamma `2.2` (`clamp(..., 6, 255)`).
+  - Turns the backlight cleanly OFF (`0%`, raw PWM `0/255`) with no minimum floor when `!presence && sensor_online`.
+  - Runs LEDC backlight PWM at **2 kHz** for flicker-free low-duty dimming and glides smoothly every `20 ms` in Auto mode (`clamp(|diff|/10, 1, 12)`), while applying immediately on boot, manual slider adjustments, AP setup mode, and OTA updates.
 
-- 🎨 **RGB/BGR Color Ordering & Contrast Fixes**:
-  - Unified color mapping through `makeColor()` across all display elements.
-  - Fixes aircraft tag type (Yellow), altitude (Cyan), runway lines (Teal), and grid colors on BGR panel displays.
+- **Configurable NVS Settings & Display-Specific Dimming**:
+  - Persists `mqtt_broker`, `mqtt_port`, `auto_brightness` (default enabled), `motion_topic`, `auto_min_pct` (`5–80%`, default `10%`), `auto_max_pct` (`20–100%`, default `100%`), and manual `brightness` (`0–255`, default `255`) in NVS.
+  - Uses clean **2 kHz hardware PWM** on the 2.1" GC9B71 (no software double-dimming) and **software RGB palette dimming** to pure black (`0x0000`) on the 1.28" GC9A01.
 
-- 🏷️ **Aircraft Tag Collision De-Confliction**:
-  - Added real-time bounding-box collision detection for aircraft tags.
-  - Automatically shifts overlapping tags vertically when multiple aircraft fly in close proximity, ensuring full readability of callsigns, aircraft types, and altitudes.
+- **Web Portal Live Diagnostics & Debounced Controls**:
+  - Added a live **Backlight & Motion Sensor** status card and controls on `/` (keeping **Reboot** between **Update** and **Exit**) and MQTT/backlight settings on `/param`.
+  - Exposes `GET /status` JSON diagnostics and debounced `POST /set-brightness` (`save=0` during drag to avoid NVS wear, `save=1` on release / mode toggle) with Auto/Manual quick toggle and live `Auto Dark Floor`, `Auto Daylight Ceiling`, and `Manual Brightness (0–255)` sliders.
+  - Distinguishes `Auto (Presence Detected)`, `OFF (No Presence)`, `Sensor Offline (Fallback ON)`, and `Manual (Motion Sensor Disabled)`.
 
-- 📶 **WiFi & Network Resilience**:
-  - Restored full `19.5 dBm` RF transmit power for onboard ceramic antenna signal strength.
-  - Extended TLS connect/handshake timeouts to 8000 ms to handle network latency gracefully.
-
-- ⚡ **Web Portal & Navigation Polish**:
-  - Dedicated **Reboot** button on main configuration portal menu between **Update** and **Exit**.
-  - Live real-time brightness calibration sliders with instant screen feedback for both Day and Night modes.
-  - Display hardware selection (GC9A01 240×240 vs GC9B71 360×360) in web portal with persistent NVS storage.
+- **Previous Fixes Retained**:
+  - Band double-buffered rendering (zero blink, heap-safe for TLS), exact float geometric runway clipping, unified RGB/BGR palette mapping, and aircraft tag collision de-confliction.
 
 ---
 
-### 📦 Flashing & Upgrading
+### Flashing & Upgrading
 
 #### Option 1: Web Browser Flash (PC or Android Mobile)
 1. Open [espressif.github.io/esptool-js](https://espressif.github.io/esptool-js/) or [ESP Web Tools](https://web.esphome.io/) in Google Chrome or Microsoft Edge.
 2. Connect your ESP32-C3 Super Mini via USB (USB-C to USB-C / OTG cable works on Android phones too).
-3. Select `plane-radar-v2.2.1.bin` at flash offset `0x0`.
+3. Select `plane-radar-v2.3.0.bin` at flash offset `0x0`.
 4. Click **Program**.
 
 #### Option 2: Over-The-Air (OTA) Wireless Update
@@ -50,4 +47,3 @@ pio run -e supermini -t upload
 # Via OTA Wi-Fi
 pio run -e supermini_ota -t upload --upload-port <device-ip>
 ```
-

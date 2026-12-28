@@ -4,7 +4,7 @@
 
 #include <driver/gpio.h>
 
-#define PLANE_RADAR_VERSION "v2.2.1"
+#define PLANE_RADAR_VERSION "v2.3.0"
 
 namespace config {
 
@@ -49,7 +49,18 @@ constexpr gpio_num_t kDisplayPinSclk = GPIO_NUM_4;  // display SCL
 constexpr gpio_num_t kDisplayPinBl = GPIO_NUM_5;    // display Backlight (PWM)
 
 constexpr uint8_t kDisplayPwmChannel = 0;
-constexpr uint32_t kDisplayPwmFreq = 5000;
+constexpr uint32_t kDisplayPwmFreq = 2000;
+
+// --- MQTT / Automatic Backlight (Zigbee2MQTT) ---
+constexpr char kDefaultMqttBroker[] = "192.168.0.6";
+constexpr uint16_t kDefaultMqttPort = 1883;
+constexpr char kDefaultMotionTopic[] = "zigbee2mqtt/StudyMotion";
+constexpr bool kDefaultAutoBrightness = true;
+constexpr uint8_t kDefaultAutoMinPct = 10;
+constexpr uint8_t kDefaultAutoMaxPct = 100;
+constexpr uint8_t kDefaultManualBrightness = 255;
+constexpr uint32_t kMqttTaskStackBytes = 8192;
+constexpr unsigned long kBacklightRampIntervalMs = 20;
 
 constexpr uint32_t kDisplaySpiWriteHz = 40000000;
 // GC9A01 modules often need invert + BGR for correct black/green output
